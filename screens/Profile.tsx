@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, Image, Platform, ActivityIndicator, Alert } from 'react-native';
+import { View, Text, ScrollView, TouchableOpacity, Image, Platform, ActivityIndicator, Alert, StyleSheet } from 'react-native';
 import { useManifest } from '../context/ManifestContext';
 import { Button } from '../components/Button';
 import { Input } from '../components/Input';
@@ -10,8 +10,6 @@ import RNDateTimePicker from '@react-native-community/datetimepicker';
 import { auth } from '../services/firebase';
 import { BlurView } from 'expo-blur';
 import * as Haptics from 'expo-haptics';
-import { showSuccessToast, showErrorToast } from '../utils/toast';
-import { handleApiError } from '../utils/apiError';
 
 export const ProfileScreen: React.FC = () => {
     const { user, updateUser, setScreen, logout, isGuestMode, purchasePro, purchaseCredits } = useManifest();
@@ -31,25 +29,20 @@ export const ProfileScreen: React.FC = () => {
     }, [user]);
 
     const handleSave = async () => {
-        if (!name.trim()) {
-            showErrorToast('Name is required');
-            return;
-        }
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
         setIsSaving(true);
         try {
             await updateUser({
-                name: name.trim(),
+                name,
                 gender: gender as Gender,
                 dob,
                 selfieUrl: selfie
             });
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-            showSuccessToast('Profile updated');
+            Alert.alert('Success', 'Your quantum identity has been updated.');
         } catch (e) {
             Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-            const msg = handleApiError(e, 'updateProfile');
-            showErrorToast('Failed to update profile', msg);
+            Alert.alert('Error', 'Failed to update profile.');
         } finally {
             setIsSaving(false);
         }
@@ -80,45 +73,30 @@ export const ProfileScreen: React.FC = () => {
     };
 
     const pickImage = async () => {
-        try {
-            Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-            const result = await ImagePicker.launchImageLibraryAsync({
-                mediaTypes: ['images'],
-                allowsEditing: true,
-                aspect: [1, 1],
-                quality: 0.8,
-                base64: true,
-            });
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+        const result = await ImagePicker.launchImageLibraryAsync({
+            mediaTypes: ['images'],
+            allowsEditing: true,
+            aspect: [1, 1],
+            quality: 0.8,
+        });
 
-            if (!result.canceled) {
-                const asset = result.assets[0];
-                if (!asset.base64 && asset.uri.startsWith('blob:')) {
-                    showErrorToast('Image could not be processed', 'Please try again or use a different image.');
-                    return;
-                }
-                // Prefer base64 data URI — avoids file system reads that break on Expo Go SDK 54
-                const imageUri = asset.base64
-                    ? `data:image/jpeg;base64,${asset.base64}`
-                    : asset.uri;
+        if (!result.canceled) {
+            const uri = result.assets[0].uri;
+            // Show the image immediately in the UI (optimistic)
+            setSelfie(uri);
+            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
 
-                // Show the image immediately in the UI (optimistic)
-                setSelfie(imageUri);
-                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-
-                // Auto-save: upload to Firebase Storage right away so image persists
-                // even if the user navigates away without tapping "Synchronize Identity".
-                setIsUploadingImage(true);
-                try {
-                    await updateUser({ selfieUrl: imageUri });
-                } catch (e) {
-                    console.error('Auto-save of profile image failed:', e);
-                } finally {
-                    setIsUploadingImage(false);
-                }
+            // Auto-save: upload to Firebase Storage right away so image persists
+            // even if the user navigates away without tapping "Synchronize Identity".
+            setIsUploadingImage(true);
+            try {
+                await updateUser({ selfieUrl: uri });
+            } catch (e) {
+                console.error('Auto-save of profile image failed:', e);
+            } finally {
+                setIsUploadingImage(false);
             }
-        } catch (e) {
-            const msg = handleApiError(e, 'pickImage');
-            showErrorToast('Failed to pick image', msg);
         }
     };
 
@@ -134,28 +112,26 @@ export const ProfileScreen: React.FC = () => {
 
     return (
         <ScrollView
-            contentContainerStyle={{ flexGrow: 1, paddingBottom: 100, paddingTop: 64 }}
-            className="bg-void"
+            style={styles.container}
+            contentContainerStyle={styles.scrollContent}
             showsVerticalScrollIndicator={false}
         >
             {/* Header */}
-            <View className="px-6 mb-10">
-                <View className="flex-row items-center justify-between">
+            <View style={styles.headerWrapper}>
+                <View style={styles.headerRow}>
                     <TouchableOpacity
                         onPress={() => {
                             Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                             setScreen('TIMELINE');
                         }}
-                        style={{ transform: [{ translateX: -8 }] }}
-                        className="w-12 h-12 bg-surface/50 rounded-[16px] border border-white/10 items-center justify-center active:scale-95 transition-transform"
+                        style={styles.backBtn}
                     >
                         <ChevronLeft size={24} color="#F4E0B9" />
                     </TouchableOpacity>
-                    <Text className="text-2xl font-black text-white tracking-tighter">MY PROFILE</Text>
+                    <Text style={styles.headerTitle}>MY PROFILE</Text>
                     <TouchableOpacity
                         onPress={handleLogout}
-                        style={{ transform: [{ translateX: -8 }] }}
-                        className="w-12 h-12 bg-red-500/10 rounded-[16px] border border-red-500/20 items-center justify-center active:scale-95 transition-transform"
+                        style={styles.logoutBtn}
                     >
                         <LogOut size={20} color="#ef4444" />
                     </TouchableOpacity>
@@ -163,11 +139,11 @@ export const ProfileScreen: React.FC = () => {
             </View>
 
             {/* Profile Image Section */}
-            <View className="items-center px-6 mb-10">
-                <View className="relative">
-                    <View className="w-32 h-32 rounded-full border-2 border-gold/30 items-center justify-center overflow-hidden bg-surface/30 shadow-2xl shadow-gold/20">
+            <View style={styles.profileSection}>
+                <View style={styles.relative}>
+                    <View style={styles.avatarFrame}>
                         {selfie ? (
-                            <Image source={{ uri: selfie }} className="w-full h-full" />
+                            <Image source={{ uri: selfie }} style={styles.avatarImage} />
                         ) : (
                             <UserIcon size={48} color="#F4E0B9" opacity={0.3} />
                         )}
@@ -179,35 +155,35 @@ export const ProfileScreen: React.FC = () => {
                     </View>
                     <TouchableOpacity
                         onPress={pickImage}
-                        className="absolute bottom-0 right-0 bg-gold w-10 h-10 rounded-full items-center justify-center border-4 border-void shadow-lg active:scale-90"
+                        style={styles.cameraBtn}
                     >
                         <Camera size={16} color="#050505" />
                     </TouchableOpacity>
                 </View>
-                <View className="mt-6 items-center">
-                    <Text className="text-2xl font-black text-white tracking-tighter">{name || 'Seeker'}</Text>
-                    <View className="flex-row items-center gap-2 mt-1">
+                <View style={styles.nameContainer}>
+                    <Text style={styles.headerTitle}>{name || 'Seeker'}</Text>
+                    <View style={styles.freqAligned}>
                         <Sparkles size={12} color="#F4E0B9" />
-                        <Text className="text-[11px] text-gold/80 font-bold uppercase tracking-[2px]">Frequency Aligned</Text>
+                        <Text style={styles.freqText}>Frequency Aligned</Text>
                     </View>
                 </View>
             </View>
 
             {/* Subscription & Credits Card */}
-            <View className="px-6 mb-8">
-                <View className="bg-surface/30 border border-gold/30 rounded-[24px] p-6 relative overflow-hidden">
-                    <View className="absolute top-0 right-0 p-4 opacity-10">
+            <View style={styles.cardSection}>
+                <View style={styles.subCard}>
+                    <View style={styles.bgIcon}>
                         <Zap size={80} color="#F4E0B9" />
                     </View>
 
-                    <View className="flex-row justify-between items-start mb-6">
+                    <View style={styles.planRow}>
                         <View>
-                            <Text className="text-[11px] text-gold font-bold uppercase tracking-[2px] mb-1">Current Plan</Text>
-                            <Text className="text-2xl font-black text-white">{user.subscription?.plan === 'PRO' ? 'MANIFESTOR PRO' : 'AWAKENED (Free)'}</Text>
+                            <Text style={styles.planLabel}>Current Plan</Text>
+                            <Text className="text-2xl font-black text-white">{user.subscription?.plan === 'PRO' ? 'MANIFESTOR PRO' : 'BASIC (Free)'}</Text>
                         </View>
                         {user.subscription?.plan === 'FREE' && (
-                            <TouchableOpacity onPress={handleUpgrade} className="bg-gold px-3 py-1.5 rounded-full">
-                                <Text className="text-[10px] font-black text-void uppercase">Upgrade</Text>
+                            <TouchableOpacity onPress={handleUpgrade} style={styles.upgradeBtn}>
+                                <Text style={styles.upgradeBtnText}>Upgrade</Text>
                             </TouchableOpacity>
                         )}
                     </View>
@@ -215,25 +191,25 @@ export const ProfileScreen: React.FC = () => {
                     <TouchableOpacity 
                         activeOpacity={0.8}
                         onPress={() => setScreen('STORE')}
-                        className="flex-row items-center gap-4 bg-void/40 p-4 rounded-[16px] border border-white/5"
+                        style={styles.creditsBtn}
                     >
-                        <View className="w-10 h-10 rounded-full bg-gold/10 items-center justify-center">
+                        <View style={styles.zapIcon}>
                             <Zap size={20} color="#F4E0B9" fill="#F4E0B9" />
                         </View>
                         <View>
-                            <Text className="text-white font-bold text-lg">{user.credits?.balance || 0} Credits</Text>
-                            <Text className="text-gray-400 text-[10px] font-bold uppercase tracking-wider">Tap to refill</Text>
+                            <Text style={styles.creditsText}>{user.credits?.balance || 0} Credits</Text>
+                            <Text style={styles.creditsSub}>Tap to refill</Text>
                         </View>
-                        <View className="ml-auto bg-white/10 px-3 py-2 rounded-lg">
-                            <Text className="text-[10px] font-black text-gold uppercase">STORE</Text>
+                        <View style={styles.storeBadge}>
+                            <Text style={styles.storeBadgeText}>STORE</Text>
                         </View>
                     </TouchableOpacity>
                 </View>
             </View>
 
             {/* Form Section */}
-            <View className="px-6 gap-6">
-                <View className="bg-surface/20 p-6 rounded-[24px] border border-white/5 shadow-xl">
+            <View style={styles.formSection}>
+                <View style={styles.formCard}>
                     <Input
                         label="User Name"
                         value={name}
@@ -241,9 +217,9 @@ export const ProfileScreen: React.FC = () => {
                         placeholder="Your name in this timeline"
                     />
 
-                    <View className="mt-2">
-                        <Text className="text-[11px] text-gold font-bold ml-1 uppercase tracking-[2px] mb-3">Gender</Text>
-                        <View className="bg-void/50 border border-white/10 rounded-[16px] flex-row overflow-hidden p-1.5">
+                    <View style={styles.mt2}>
+                        <Text style={styles.genderLabel}>Gender</Text>
+                        <View style={styles.genderRow}>
                             {['Male', 'Female', 'Non-Binary'].map((g) => (
                                 <TouchableOpacity
                                     key={g}
@@ -251,9 +227,9 @@ export const ProfileScreen: React.FC = () => {
                                         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                                         setGender(g as Gender);
                                     }}
-                                    className={`flex-1 py-3 items-center justify-center rounded-[12px] ${gender === g ? 'bg-gold shadow-lg shadow-gold/20' : ''}`}
+                                    style={[styles.genderBtn, gender === g && styles.genderBtnActive]}
                                 >
-                                    <Text className={`text-[11px] font-black uppercase tracking-widest ${gender === g ? 'text-void' : 'text-gray-500'}`}>{g}</Text>
+                                    <Text style={[styles.genderText, gender === g && styles.genderTextActive]}>{g}</Text>
                                 </TouchableOpacity>
                             ))}
                         </View>
@@ -265,9 +241,9 @@ export const ProfileScreen: React.FC = () => {
                             setShowDatePicker(true);
                         }}
                         activeOpacity={0.7}
-                        className="mt-6"
+                        style={styles.mt6}
                     >
-                        <View pointerEvents="none">
+                        <View style={styles.pointerNone}>
                             <Input
                                 label="Date Of Birth"
                                 value={dob}
@@ -279,7 +255,7 @@ export const ProfileScreen: React.FC = () => {
                 </View>
 
                 {showDatePicker && (
-                    <View className="bg-surface/90 rounded-3xl p-4 border border-white/5">
+                    <View style={styles.datePickerCard}>
                         <RNDateTimePicker
                             value={dob ? new Date(dob) : new Date()}
                             mode="date"
@@ -298,26 +274,353 @@ export const ProfileScreen: React.FC = () => {
                     </View>
                 )}
 
-                <View className="mt-4">
+                <View style={styles.mt4}>
                     <Button loading={isSaving} onPress={handleSave}>SAVE CHANGES</Button>
                 </View>
 
                 {/* Footer Badges */}
-                <View className="flex-row justify-center gap-8 pt-6">
-                    <View className="items-center opacity-70">
+                <View style={styles.footerBadges}>
+                    <View style={styles.badgeItem}>
                         <ShieldCheck size={20} color="#F4E0B9" />
-                        <Text className="text-xs text-gray-400 font-bold uppercase mt-2">Encrypted</Text>
+                        <Text style={styles.badgeText}>Encrypted</Text>
                     </View>
-                    <View className="items-center opacity-70">
+                    <View style={styles.badgeItem}>
                         <Sparkles size={20} color="#F4E0B9" />
-                        <Text className="text-xs text-gray-400 font-bold uppercase mt-2">Personalized</Text>
+                        <Text style={styles.badgeText}>Personalized</Text>
                     </View>
                 </View>
             </View>
 
-            <View className="mt-10 mb-8">
-                <Text className="text-center text-gray-400 text-xs font-bold uppercase tracking-[4px]">ManifestFlow v1.0.0-PRO</Text>
+            <View style={styles.versionWrapper}>
+                <Text style={styles.versionText}>ManifestFlow v1.0.0-PRO</Text>
             </View>
         </ScrollView>
     );
 };
+
+export const styles = StyleSheet.create({
+    container: {
+        flex: 1,
+        backgroundColor: '#050505',
+    },
+    scrollContent: {
+        flexGrow: 1,
+        paddingBottom: 100,
+        paddingTop: 64,
+    },
+    headerWrapper: {
+        paddingHorizontal: 24,
+        marginBottom: 40,
+    },
+    headerRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+    },
+    backBtn: {
+        width: 48,
+        height: 48,
+        backgroundColor: 'rgba(255, 255, 255, 0.05)',
+        borderRadius: 16,
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.1)',
+        alignItems: 'center',
+        justifyContent: 'center',
+        transform: [{ translateX: -8 }],
+    },
+    headerTitle: {
+        fontSize: 24,
+        fontWeight: '900',
+        color: '#FFFFFF',
+        letterSpacing: -1,
+    },
+    logoutBtn: {
+        width: 48,
+        height: 48,
+        backgroundColor: 'rgba(239, 68, 68, 0.1)',
+        borderRadius: 16,
+        borderWidth: 1,
+        borderColor: 'rgba(239, 68, 68, 0.2)',
+        alignItems: 'center',
+        justifyContent: 'center',
+        transform: [{ translateX: -8 }],
+    },
+    profileSection: {
+        alignItems: 'center',
+        paddingHorizontal: 24,
+        marginBottom: 40,
+    },
+    relative: {
+        position: 'relative',
+    },
+    avatarFrame: {
+        width: 128,
+        height: 128,
+        borderRadius: 64,
+        borderWidth: 2,
+        borderColor: 'rgba(244, 224, 185, 0.3)',
+        alignItems: 'center',
+        justifyContent: 'center',
+        overflow: 'hidden',
+        backgroundColor: 'rgba(255, 255, 255, 0.03)',
+        shadowColor: '#F4E0B9',
+        shadowOffset: { width: 0, height: 10 },
+        shadowOpacity: 0.2,
+        shadowRadius: 20,
+        elevation: 8,
+    },
+    avatarImage: {
+        width: '100%',
+        height: '100%',
+    },
+    uploadingOverlay: {
+        position: 'absolute',
+        top: 0, left: 0, right: 0, bottom: 0,
+        backgroundColor: 'rgba(0,0,0,0.5)',
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    cameraBtn: {
+        position: 'absolute',
+        bottom: 0,
+        right: 0,
+        backgroundColor: '#F4E0B9',
+        width: 40,
+        height: 40,
+        borderRadius: 20,
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderWidth: 4,
+        borderColor: '#050505',
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.3,
+        shadowRadius: 5,
+        elevation: 5,
+    },
+    nameContainer: {
+        marginTop: 24,
+        alignItems: 'center',
+    },
+    nameText: {
+        fontSize: 24,
+        fontWeight: '900',
+        color: '#FFFFFF',
+        letterSpacing: -1,
+    },
+    freqAligned: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        marginTop: 4,
+    },
+    freqText: {
+        fontSize: 11,
+        color: 'rgba(244, 224, 185, 0.8)',
+        fontWeight: '700',
+        textTransform: 'uppercase',
+        letterSpacing: 2,
+    },
+    cardSection: {
+        paddingHorizontal: 24,
+        marginBottom: 32,
+    },
+    subCard: {
+        backgroundColor: 'rgba(255, 255, 255, 0.03)',
+        borderWidth: 1,
+        borderColor: 'rgba(244, 224, 185, 0.3)',
+        borderRadius: 24,
+        padding: 24,
+        position: 'relative',
+        overflow: 'hidden',
+    },
+    bgIcon: {
+        position: 'absolute',
+        top: 0,
+        right: 0,
+        padding: 16,
+        opacity: 0.1,
+    },
+    planRow: {
+        flexDirection: 'row',
+        justifyContent: 'space-between',
+        alignItems: 'flex-start',
+        marginBottom: 24,
+    },
+    planLabel: {
+        fontSize: 11,
+        color: '#F4E0B9',
+        fontWeight: '700',
+        textTransform: 'uppercase',
+        letterSpacing: 2,
+        marginBottom: 4,
+    },
+    planValue: {
+        fontSize: 24,
+        fontWeight: '900',
+        color: '#FFFFFF',
+    },
+    upgradeBtn: {
+        backgroundColor: '#F4E0B9',
+        paddingHorizontal: 12,
+        paddingVertical: 6,
+        borderRadius: 999,
+    },
+    upgradeBtnText: {
+        fontSize: 10,
+        fontWeight: '900',
+        color: '#050505',
+        textTransform: 'uppercase',
+    },
+    creditsBtn: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 16,
+        backgroundColor: 'rgba(0, 0, 0, 0.4)',
+        padding: 16,
+        borderRadius: 16,
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.05)',
+    },
+    zapIcon: {
+        width: 40,
+        height: 40,
+        borderRadius: 20,
+        backgroundColor: 'rgba(244, 224, 185, 0.1)',
+        alignItems: 'center',
+        justifyContent: 'center',
+    },
+    creditsText: {
+        color: '#FFFFFF',
+        fontWeight: '700',
+        fontSize: 18,
+    },
+    creditsSub: {
+        color: '#9CA3AF',
+        fontSize: 10,
+        fontWeight: '700',
+        textTransform: 'uppercase',
+        letterSpacing: 1,
+    },
+    storeBadge: {
+        marginLeft: 'auto',
+        backgroundColor: 'rgba(255, 255, 255, 0.1)',
+        paddingHorizontal: 12,
+        paddingVertical: 8,
+        borderRadius: 8,
+    },
+    storeBadgeText: {
+        fontSize: 10,
+        fontWeight: '900',
+        color: '#F4E0B9',
+        textTransform: 'uppercase',
+    },
+    formSection: {
+        paddingHorizontal: 24,
+        gap: 24,
+    },
+    formCard: {
+        backgroundColor: 'rgba(255, 255, 255, 0.02)',
+        padding: 24,
+        borderRadius: 24,
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.05)',
+        shadowColor: '#000',
+        shadowOffset: { width: 0, height: 10 },
+        shadowOpacity: 0.2,
+        shadowRadius: 20,
+        elevation: 10,
+    },
+    mt2: {
+        marginTop: 8,
+    },
+    mt6: {
+        marginTop: 24,
+    },
+    genderLabel: {
+        fontSize: 11,
+        color: '#F4E0B9',
+        fontWeight: '700',
+        marginLeft: 4,
+        textTransform: 'uppercase',
+        letterSpacing: 2,
+        marginBottom: 12,
+    },
+    genderRow: {
+        backgroundColor: 'rgba(5, 5, 5, 0.5)',
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.1)',
+        borderRadius: 16,
+        flexDirection: 'row',
+        overflow: 'hidden',
+        padding: 6,
+    },
+    genderBtn: {
+        flex: 1,
+        paddingVertical: 12,
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderRadius: 12,
+    },
+    genderBtnActive: {
+        backgroundColor: '#F4E0B9',
+        shadowColor: '#F4E0B9',
+        shadowOffset: { width: 0, height: 4 },
+        shadowOpacity: 0.2,
+        shadowRadius: 10,
+        elevation: 5,
+    },
+    genderText: {
+        fontSize: 11,
+        fontWeight: '900',
+        textTransform: 'uppercase',
+        letterSpacing: 1.5,
+        color: '#6B7280',
+    },
+    genderTextActive: {
+        color: '#050505',
+    },
+    pointerNone: {
+        pointerEvents: 'none',
+    },
+    datePickerCard: {
+        backgroundColor: 'rgba(20, 20, 20, 0.9)',
+        borderRadius: 24,
+        padding: 16,
+        borderWidth: 1,
+        borderColor: 'rgba(255, 255, 255, 0.05)',
+    },
+    mt4: {
+        marginTop: 16,
+    },
+    footerBadges: {
+        flexDirection: 'row',
+        justifyContent: 'center',
+        gap: 32,
+        paddingTop: 24,
+    },
+    badgeItem: {
+        alignItems: 'center',
+        opacity: 0.7,
+    },
+    badgeText: {
+        fontSize: 12,
+        color: '#9CA3AF',
+        fontWeight: '700',
+        textTransform: 'uppercase',
+        marginTop: 8,
+    },
+    versionWrapper: {
+        marginTop: 40,
+        marginBottom: 32,
+    },
+    versionText: {
+        textAlign: 'center',
+        color: '#9CA3AF',
+        fontSize: 12,
+        fontWeight: '700',
+        textTransform: 'uppercase',
+        letterSpacing: 4,
+    },
+});
+

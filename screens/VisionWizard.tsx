@@ -18,8 +18,6 @@ import { Input } from '../components/Input';
 import { Plus, Check, X, Sparkles } from 'lucide-react-native';
 import { BlurView } from 'expo-blur';
 import * as Haptics from 'expo-haptics';
-import { showErrorToast } from '../utils/toast';
-import { handleApiError } from '../utils/apiError';
 
 const { width } = Dimensions.get('window');
 
@@ -122,12 +120,16 @@ export const VisionWizard: React.FC = () => {
       if (isTargetStep) {
         const rituals = formData[currentCategory]?.rituals || [];
         if (rituals.length === 0 && !currentTargetInput.trim()) return;
-        if (currentTargetInput.trim()) { addTargetToCurrent(); }
-        if (flowIndex === (selectedCategories.length * 2) - 1) { handleSubmitAll(); }
-        else { setFlowIndex(prev => prev + 1); }
+        if (flowIndex === (selectedCategories.length * 2) - 1) {
+          // Last step: pass pending input directly to avoid async state race condition
+          handleSubmitAll(currentTargetInput.trim() || undefined);
+        } else {
+          if (currentTargetInput.trim()) { addTargetToCurrent(); }
+          setFlowIndex(prev => prev + 1);
+        }
       } else {
         const data = formData[currentCategory];
-        if (!data?.title?.trim() || !data?.targetDate) return;
+        if (!data?.title || !data?.targetDate) return;
         setFlowIndex(prev => prev + 1);
       }
     }
@@ -142,27 +144,28 @@ export const VisionWizard: React.FC = () => {
     }
   };
 
-  const handleSubmitAll = async () => {
+  const handleSubmitAll = async (pendingTarget?: string) => {
     if (isSubmitting) return;
     setIsSubmitting(true);
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     try {
       for (const cat of selectedCategories) {
         const data = formData[cat];
-        if (data) { 
+        if (data) {
+            // Merge any pending target input for the current category
+            let finalRituals = [...data.rituals];
+            if (pendingTarget && cat === currentCategory) {
+              finalRituals.push(pendingTarget);
+            }
             await addGoalAndRitual({ 
                 categories: [cat], 
                 title: data.title, 
                 targetDate: data.targetDate 
-            }, data.rituals); 
+            }, finalRituals); 
         }
       }
       setScreen('TIMELINE');
-    } catch (e) {
-      const msg = handleApiError(e, 'handleSubmitAll');
-      showErrorToast('Failed to save goals', msg);
-      setIsSubmitting(false);
-    }
+    } catch (e) { setIsSubmitting(false); }
   };
 
   return (
@@ -194,9 +197,9 @@ export const VisionWizard: React.FC = () => {
           {phase === 'SELECTION' ? (
             <View style={styles.selectionView}>
               <View style={styles.textSection}>
-                <Text style={styles.kicker}>YOUR FOCUS</Text>
+                <Text style={styles.kicker}>BUILD YOUR REALITY</Text>
                 <Text style={styles.title}>What to Manifest?</Text>
-                <Text style={styles.subtitle}>CHOOSE WHERE TO FOCUS YOUR ENERGY.</Text>
+                <Text style={styles.subtitle}>CHOOSE AN AREA TO VISUALIZE YOUR FUTURE.</Text>
               </View>
 
               <View style={styles.categoryGrid}>
@@ -333,7 +336,7 @@ export const VisionWizard: React.FC = () => {
                       <View style={styles.ritualInputRow}>
                         <View style={styles.flex1}>
                           <Input
-                            label="ADD A TARGET"
+                            label="SET A TARGET"
                             placeholder={TARGET_PLACEHOLDERS[currentCategory] || "e.g., Secure flight tickets..."}
                             value={currentTargetInput}
                             onChangeText={setCurrentTargetInput}
@@ -393,7 +396,7 @@ export const VisionWizard: React.FC = () => {
 
               <Input
                 autoFocus
-                label="AREA OF FOCUS"
+                label="CREATE NEW MANIFESTATION"
                 placeholder="e.g., Spiritual Mastery"
                 value={newCategoryName}
                 onChangeText={setNewCategoryName}

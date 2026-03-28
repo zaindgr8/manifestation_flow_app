@@ -1,5 +1,6 @@
 import React, { useEffect } from 'react';
-import { View, Text, TouchableOpacity, ScrollView, ActivityIndicator, Platform } from 'react-native';
+import { View, Text, TouchableOpacity, ScrollView, ActivityIndicator, Platform, StyleSheet } from 'react-native';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import { ManifestProvider, useManifest } from './context/ManifestContext';
@@ -11,42 +12,50 @@ import { LifestyleSimulator } from './screens/LifestyleSimulator';
 import { AuthScreen } from './screens/Auth';
 import { ProfileScreen } from './screens/Profile';
 import { StoreScreen } from './screens/Store';
-import { LayoutDashboard, Calendar, Wand2, Loader2, User } from 'lucide-react-native';
+import { TutorialOverlay } from './components/TutorialOverlay';
+import { LayoutDashboard, Calendar, Wand2, User } from 'lucide-react-native';
 import { BlurView } from 'expo-blur';
 import * as Haptics from 'expo-haptics';
 import { requestNotificationPermissions } from './services/notificationService';
-import { ErrorBoundary } from './components/ErrorBoundary';
 
 import Purchases, { LOG_LEVEL } from 'react-native-purchases';
 
 const AppContent = () => {
     useEffect(() => {
         // RevenueCat Initialization
-        if (Platform.OS === 'ios' || Platform.OS === 'android') {
-            try {
-                Purchases.setLogLevel(LOG_LEVEL.VERBOSE);
-                const apiKey = process.env.EXPO_PUBLIC_REVENUECAT_API_KEY;
-                if (apiKey) {
-                    Purchases.configure({ apiKey });
+        Purchases.setLogLevel(LOG_LEVEL.VERBOSE);
+
+        const setupRevenueCat = async () => {
+            if (Platform.OS === 'ios') {
+                Purchases.configure({ apiKey: 'appl_AqymkkDFRJAVDZUCdiLIzLffUuZ' });
+                
+                // Debug: Log the offerings to the console (like in the video)
+                try {
+                    const offerings = await Purchases.getOfferings();
+                    console.log("=== REVENUECAT OFFERINGS ===");
+                    console.log(JSON.stringify(offerings, null, 2));
+                    console.log("============================");
+                } catch (e) {
+                    console.log("Could not fetch offerings:", e);
                 }
-            } catch (e) {
-                console.warn("RevenueCat failed to initialize (likely running in Expo Go w/o Dev Client). Ignoring.");
+            } else if (Platform.OS === 'android') {
+                // Purchases.configure({ apiKey: '<revenuecat_project_google_api_key>' });
             }
-        }
+        };
+
+        setupRevenueCat();
 
         // Request Push Notification Permissions
-        requestNotificationPermissions().catch((e) =>
-          console.warn('Notification permission request failed:', e)
-        );
+        requestNotificationPermissions();
     }, []);
 
-  const { currentScreen, setScreen, user, authUser, authLoading, isGuestMode } = useManifest();
+  const { currentScreen, setScreen, user, authUser, authLoading, isGuestMode, updateUser } = useManifest();
 
-  // Loading State
+  // Loading State — use plain StyleSheet (no NativeWind) so it always renders on all devices
   if (authLoading) {
       return (
-          <View className="flex-1 bg-void items-center justify-center">
-              <Loader2 size={32} className="text-gold animate-spin" />
+          <View style={loadingStyles.container}>
+              <ActivityIndicator size="large" color="#F4E0B9" />
           </View>
       );
   }
@@ -74,28 +83,32 @@ const AppContent = () => {
   const ShowTabBar = currentScreen !== 'ONBOARDING' && currentScreen !== 'WIZARD' && currentScreen !== 'STORE';
 
   return (
-    <SafeAreaView className="flex-1 bg-void" edges={['top', 'left', 'right']}>
+    <SafeAreaView style={appStyles.safeArea} edges={['top', 'left', 'right']}>
       <StatusBar style="light" />
       
       {/* Main Content Area */}
-      <View className="flex-1 text-white">
+      <View style={appStyles.content}>
         {renderScreen()}
       </View>
 
       {/* Floating Bottom Navigation */}
       {ShowTabBar && (
-        <View className="absolute bottom-8 left-6 right-6 z-50">
-          <BlurView intensity={30} tint="dark" className="bg-surface/60 flex-row items-center justify-between h-16 rounded-[24px] border border-white/10 px-4 shadow-2xl">
+        <View style={tabBarStyles.container}>
+          <BlurView intensity={30} tint="dark" style={tabBarStyles.blurView}>
             
             <TouchableOpacity 
               onPress={() => {
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                 setScreen('TIMELINE');
               }}
-              className="flex-1 items-center justify-center h-full active:scale-90 transition-transform"
+              style={tabBarStyles.tab}
+              activeOpacity={0.7}
             >
               <Calendar size={22} color={currentScreen === 'TIMELINE' ? '#F4E0B9' : '#9CA3AF'} strokeWidth={2.5} />
-              <Text className={`text-[9px] font-bold uppercase tracking-[1.5px] mt-1.5 ${currentScreen === 'TIMELINE' ? 'text-gold' : 'text-gray-400'}`}>Vision</Text>
+              <Text style={[
+                tabBarStyles.tabText,
+                currentScreen === 'TIMELINE' ? tabBarStyles.textGold : tabBarStyles.textGray
+              ]}>VISION</Text>
             </TouchableOpacity>
 
              <TouchableOpacity 
@@ -103,22 +116,27 @@ const AppContent = () => {
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                 setScreen('SIMULATOR');
               }}
-              className="flex-1 items-center justify-center h-full active:scale-90 transition-transform"
+              style={tabBarStyles.tab}
+              activeOpacity={0.7}
             >
               <Wand2 size={22} color={currentScreen === 'SIMULATOR' ? '#F4E0B9' : '#9CA3AF'} strokeWidth={2.5} />
-              <Text className={`text-[9px] font-bold uppercase tracking-[1.5px] mt-1.5 ${currentScreen === 'SIMULATOR' ? 'text-gold' : 'text-gray-400'}`}>Shift</Text>
+              <Text style={[
+                tabBarStyles.tabText,
+                currentScreen === 'SIMULATOR' ? tabBarStyles.textGold : tabBarStyles.textGray
+              ]}>VISUALIZE</Text>
             </TouchableOpacity>
 
             {/* Middle Action Button (Add) */}
-            <View className="px-2">
+            <View style={tabBarStyles.middleButtonContainer}>
               <TouchableOpacity 
                 onPress={() => {
                   Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
                   setScreen('WIZARD');
                 }}
-                className="w-14 h-14 rounded-full bg-gold items-center justify-center shadow-2xl shadow-gold/40 -mt-10 border-4 border-void active:scale-95 transition-transform"
+                style={tabBarStyles.middleButton}
+                activeOpacity={0.9}
               >
-                <Text className="text-3xl text-void font-bold">+</Text>
+                <Text style={tabBarStyles.middleButtonText}>+</Text>
               </TouchableOpacity>
             </View>
 
@@ -127,10 +145,14 @@ const AppContent = () => {
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                 setScreen('ALIGNER');
               }}
-              className="flex-1 items-center justify-center h-full active:scale-90 transition-transform"
+              style={tabBarStyles.tab}
+              activeOpacity={0.7}
             >
               <LayoutDashboard size={22} color={currentScreen === 'ALIGNER' ? '#F4E0B9' : '#9CA3AF'} strokeWidth={2.5} />
-              <Text className={`text-[9px] font-bold uppercase tracking-[1.5px] mt-1.5 ${currentScreen === 'ALIGNER' ? 'text-gold' : 'text-gray-400'}`}>Align</Text>
+              <Text style={[
+                tabBarStyles.tabText,
+                currentScreen === 'ALIGNER' ? tabBarStyles.textGold : tabBarStyles.textGray
+              ]}>AFFIRM</Text>
             </TouchableOpacity>
             
             <TouchableOpacity 
@@ -138,27 +160,125 @@ const AppContent = () => {
                 Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
                 setScreen('PROFILE');
               }}
-              className="flex-1 items-center justify-center h-full active:scale-90 transition-transform"
+              style={tabBarStyles.tab}
+              activeOpacity={0.7}
             >
               <User size={22} color={currentScreen === 'PROFILE' ? '#F4E0B9' : '#9CA3AF'} strokeWidth={2.5} />
-              <Text className={`text-[9px] font-bold uppercase tracking-[1.5px] mt-1.5 ${currentScreen === 'PROFILE' ? 'text-gold' : 'text-gray-400'}`}>PROFILE</Text>
+              <Text style={[
+                tabBarStyles.tabText,
+                currentScreen === 'PROFILE' ? tabBarStyles.textGold : tabBarStyles.textGray
+              ]}>PROFILE</Text>
             </TouchableOpacity>
 
           </BlurView>
         </View>
       )}
+
+      {/* Tutorial Overlay */}
+      <TutorialOverlay 
+        visible={!!(user.isOnboarded && !user.hasSeenTutorial && ShowTabBar)}
+        onComplete={() => updateUser({ hasSeenTutorial: true })}
+      />
     </SafeAreaView>
   );
 };
 
+const loadingStyles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: '#050505',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+});
+
+const appStyles = StyleSheet.create({
+  safeArea: {
+    flex: 1,
+    backgroundColor: '#050505',
+  },
+  content: {
+    flex: 1,
+  },
+});
+
+const tabBarStyles = StyleSheet.create({
+  container: {
+    position: 'absolute',
+    bottom: 32,
+    left: 24,
+    right: 24,
+    zIndex: 50,
+  },
+  blurView: {
+    backgroundColor: 'rgba(20, 20, 20, 0.6)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    height: 64,
+    borderRadius: 24,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.1)',
+    paddingHorizontal: 16,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.3,
+    shadowRadius: 20,
+    elevation: 10,
+  },
+  tab: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    height: '100%',
+  },
+  tabText: {
+    fontSize: 9,
+    fontWeight: '800',
+    textTransform: 'uppercase',
+    letterSpacing: 1.5,
+    marginTop: 6,
+  },
+  middleButtonContainer: {
+    paddingHorizontal: 8,
+  },
+  middleButton: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: '#F4E0B9',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: -40,
+    borderWidth: 4,
+    borderColor: '#050505',
+    shadowColor: '#F4E0B9',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.4,
+    shadowRadius: 8,
+    elevation: 8,
+  },
+  middleButtonText: {
+    fontSize: 30,
+    color: '#050505',
+    fontWeight: 'bold',
+  },
+  textGold: {
+    color: '#F4E0B9',
+  },
+  textGray: {
+    color: '#9CA3AF',
+  },
+});
+
 export default function App() {
   return (
-    <SafeAreaProvider>
-      <ErrorBoundary>
+    <ErrorBoundary>
+      <SafeAreaProvider>
         <ManifestProvider>
           <AppContent />
         </ManifestProvider>
-      </ErrorBoundary>
-    </SafeAreaProvider>
+      </SafeAreaProvider>
+    </ErrorBoundary>
   );
 }

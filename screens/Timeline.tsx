@@ -29,7 +29,10 @@ import {
   AlertCircle,
   Calendar as CalendarIcon,
   Plus,
-  Type
+  Type,
+  Image as ImageIcon,
+  AlertTriangle,
+  User
 } from 'lucide-react-native';
 import { Button } from '../components/Button';
 import * as Haptics from 'expo-haptics';
@@ -37,8 +40,6 @@ import * as ImagePicker from 'expo-image-picker';
 import { BlurView } from 'expo-blur';
 import DateTimePicker from '@react-native-community/datetimepicker';
 import { VisionGoal } from '../types';
-import { showErrorToast, showSuccessToast } from '../utils/toast';
-import { handleApiError } from '../utils/apiError';
 
 const { width, height } = Dimensions.get('window');
 
@@ -131,31 +132,21 @@ export const Timeline: React.FC = () => {
         setEditingGoal(null);
         setEditingRituals([]);
     } catch (e) {
-        const msg = handleApiError(e, 'updateGoal');
-        showErrorToast('Failed to update vision', msg);
+        console.error("Update failed", e);
+        alert("Failed to update vision. Please try again.");
     }
   };
 
   const handleDeleteGoal = (goalId: string) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Heavy);
-    const doDelete = () => {
-      deleteGoal(goalId);
-      setOptionsMenuId(null);
-    };
     if (Platform.OS === 'web') {
         if (window.confirm("Are you sure you want to delete this vision?")) {
-            doDelete();
+            deleteGoal(goalId);
         }
     } else {
-        Alert.alert(
-          'Delete Vision',
-          'Are you sure you want to delete this vision? This cannot be undone.',
-          [
-            { text: 'Cancel', style: 'cancel' },
-            { text: 'Delete', style: 'destructive', onPress: doDelete },
-          ]
-        );
+        deleteGoal(goalId);
     }
+    setOptionsMenuId(null);
   };
 
   const handlePersonalize = async (useExisting: boolean) => {
@@ -165,25 +156,19 @@ export const Timeline: React.FC = () => {
     let imageUrl = user.selfieUrl || authUser?.photoURL;
 
     if (!useExisting) {
-      try {
-        const result = await ImagePicker.launchImageLibraryAsync({
-          mediaTypes: ['images'],
-          allowsEditing: true,
-          aspect: [1, 1],
-          quality: 0.8,
-          base64: true,
-        });
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.8,
+        base64: true,
+      });
 
-        if (result.canceled || !result.assets[0]) return;
-        const asset = result.assets[0];
-        imageUrl = asset.base64
-          ? `data:image/jpeg;base64,${asset.base64}`
-          : asset.uri;
-      } catch (e) {
-        const msg = handleApiError(e, 'pickImage');
-        showErrorToast('Failed to pick image', msg);
-        return;
-      }
+      if (result.canceled || !result.assets[0]) return;
+      const asset = result.assets[0];
+      imageUrl = asset.base64
+        ? `data:image/jpeg;base64,${asset.base64}`
+        : asset.uri;
     }
 
     if (!imageUrl) return;
@@ -213,8 +198,8 @@ export const Timeline: React.FC = () => {
           ]
         );
       } else {
-        const msg = handleApiError(e, 'personalizeGoal');
-        showErrorToast('Image generation failed', msg);
+        console.error('Visualize Yourself error:', e);
+        alert(e?.message || 'Image generation failed. Please try again.');
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
       }
     } finally {
@@ -275,38 +260,35 @@ export const Timeline: React.FC = () => {
                 {/* Card Container - Wrap in View to prevent sibling error if needed */}
                 <View style={styles.card}>
                     <View style={styles.imageSection}>
+                      <View style={styles.imageOverlay} />
                       {(goal.isLoadingImage || (isGenerating && activeGoalId === goal.id)) ? (
                         <View style={styles.placeholderContainer}>
                           <BlurView intensity={30} tint="dark" style={styles.placeholderBlur}>
                             <ActivityIndicator size="large" color="#F4E0B9" style={styles.placeholderSpinner} />
-                            <Text style={styles.placeholderText}>GENERATING VISION...</Text>
+                            <Text style={styles.placeholderText}>VISION FORMING...</Text>
                           </BlurView>
                         </View>
                       ) : goal.imageUrl ? (
                         <Image source={{ uri: goal.imageUrl }} style={styles.goalImage} />
-                      ) : goal.imageError ? (
-                        <View style={styles.placeholderContainer}>
-                          <BlurView intensity={30} tint="dark" style={styles.placeholderBlur}>
-                            <Sparkles size={32} color="#F4E0B9" style={{ marginBottom: 12, opacity: 0.5 }} />
-                            <Text style={styles.placeholderText}>GENERATING VISION...</Text>
-                            {/* <TouchableOpacity 
-                                onPress={() => handleRegenerateImage(goal.id)}
-                                style={styles.retryBtn}
-                            >
-                                <Text style={styles.retryBtnText}>RETRY VISION</Text>
-                            </TouchableOpacity> */}
-                          </BlurView>
-                        </View>
                       ) : (
                         <View style={styles.placeholderContainer}>
-                          <Image
-                            source={{ uri: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?q=80&w=2564&auto=format&fit=crop' }}
-                            style={styles.goalImage}
-                          />
+                          <BlurView intensity={20} tint="dark" style={styles.placeholderBlur}>
+                            <TouchableOpacity 
+                                onPress={() => handleRegenerateImage(goal.id)}
+                                style={styles.regenerateIconBtn}
+                                disabled={goal.isRegeneratingImage}
+                            >
+                                {goal.isRegeneratingImage ? (
+                                    <ActivityIndicator size="large" color="#F4E0B9" />
+                                ) : (
+                                    <RefreshCw size={32} color="#F4E0B9" />
+                                )}
+                            </TouchableOpacity>
+                          </BlurView>
                         </View>
                       )}
 
-                      <View style={styles.imageOverlay} />
+
 
                       {/* Options Button */}
                       <TouchableOpacity 
@@ -358,9 +340,6 @@ export const Timeline: React.FC = () => {
                           <View style={styles.identityAvatar}>
                             <Image source={{ uri: user.selfieUrl || authUser?.photoURL || '' }} style={styles.fullImage} />
                           </View>
-                          <BlurView intensity={20} tint="dark" style={styles.identityTextBlur}>
-                            {/* <Text style={styles.identityLabel}>YOUR IDENTITY</Text> */}
-                          </BlurView>
                         </View>
                       )}
                     </View>
@@ -420,8 +399,12 @@ export const Timeline: React.FC = () => {
                           style={styles.optionCard}
                           activeOpacity={0.8}
                         >
-                          <View style={styles.optionAvatar}>
-                            <Image source={{ uri: user.selfieUrl || authUser?.photoURL || 'https://images.unsplash.com/photo-1544005313-94ddf0286df2?q=80&w=1288&auto=format&fit=crop' }} style={styles.fullImage} />
+                          <View style={[styles.optionAvatar, !(user.selfieUrl || authUser?.photoURL) && { backgroundColor: 'rgba(255,255,255,0.05)', alignItems: 'center', justifyContent: 'center' }]}>
+                            {(user.selfieUrl || authUser?.photoURL) ? (
+                              <Image source={{ uri: user.selfieUrl || authUser?.photoURL }} style={styles.fullImage} />
+                            ) : (
+                              <User size={24} color="rgba(244, 224, 185, 0.5)" />
+                            )}
                           </View>
                           <View style={styles.flex1}>
                             <Text style={styles.optionTitle}>Use Current Image</Text>
@@ -447,7 +430,13 @@ export const Timeline: React.FC = () => {
                 ) : (
                   <View style={styles.generatingState}>
                     <View style={styles.genLoaderWrapper}>
-                      {(user.selfieUrl || authUser?.photoURL) && <Image source={{ uri: user.selfieUrl || authUser?.photoURL || '' }} style={styles.genLoaderImage} />}
+                      {(user.selfieUrl || authUser?.photoURL) ? (
+                        <Image source={{ uri: user.selfieUrl || authUser?.photoURL }} style={styles.genLoaderImage} />
+                      ) : (
+                        <View style={[styles.genLoaderImage, { backgroundColor: 'rgba(255,255,255,0.05)', alignItems: 'center', justifyContent: 'center' }]}>
+                          <User size={40} color="rgba(244, 224, 185, 0.3)" />
+                        </View>
+                      )}
                       <View style={styles.genSpinnerOverlay}>
                         <ActivityIndicator size="large" color="#F4E0B9" />
                       </View>
@@ -1184,5 +1173,15 @@ const styles = StyleSheet.create({
     color: 'rgba(255,255,255,0.6)',
     fontSize: 12,
     fontWeight: '700',
+  },
+  regenerateIconBtn: {
+    width: 64,
+    height: 64,
+    borderRadius: 32,
+    backgroundColor: 'rgba(244, 224, 185, 0.1)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderWidth: 1,
+    borderColor: 'rgba(244, 224, 185, 0.2)',
   },
 });

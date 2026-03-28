@@ -25,6 +25,7 @@ export interface UserProfile {
     lifetimePurchased: number;
     lastRefill: string | null;
   };
+  hasSeenTutorial?: boolean;
 }
 
 export interface VisionGoal {

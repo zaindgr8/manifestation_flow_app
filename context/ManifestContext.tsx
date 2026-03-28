@@ -2,14 +2,12 @@
 import React, { createContext, useContext, useState, useEffect, PropsWithChildren } from 'react';
 import { UserProfile, VisionGoal, DailyRitual, AppScreen, AffirmationState, LifestyleShift, GratitudeEntry } from '../types';
 import { generateDailyAffirmation, generateVisionBoardImage, generatePersonalizedGoalImage } from '../services/geminiService';
+import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { auth, db, storage } from '../services/firebase';
 import { scheduleAffirmationReminders } from '../services/notificationService';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { ref, uploadString, getDownloadURL } from 'firebase/storage';
-import Purchases, { CustomerInfo, PurchasesPackage } from 'react-native-purchases';
-import { showSuccessToast, showErrorToast, showInfoToast } from '../utils/toast';
-import { handleApiError } from '../utils/apiError';
 import * as FileSystem from 'expo-file-system/legacy';
+import Purchases, { CustomerInfo, PurchasesPackage } from 'react-native-purchases';
 import { 
   collection, 
   doc, 
@@ -40,7 +38,7 @@ interface ManifestContextType {
   isGuestMode: boolean;
   enableGuestMode: () => void;
 
-  updateUser: (updates: Partial<UserProfile>) => Promise<void>;
+  updateUser: (updates: Partial<UserProfile>) => void;
   addGoalAndRitual: (goal: Omit<VisionGoal, 'id' | 'createdAt'>, ritualTitles: string[]) => void;
   addRitual: (title: string, goalId?: string) => void;
   deleteRitual: (id: string) => void;
@@ -85,7 +83,8 @@ const DEFAULT_USER_PROFILE: UserProfile = {
         lifetimeUsed: 0,
         lifetimePurchased: 0,
         lastRefill: new Date().toISOString()
-    }
+    },
+    hasSeenTutorial: false
 };
 
 export const ManifestProvider = ({ children }: PropsWithChildren<{}>) => {
@@ -115,7 +114,21 @@ export const ManifestProvider = ({ children }: PropsWithChildren<{}>) => {
         setAuthLoading(false);
         return;
     }
+
+    // Safety timeout: if Firebase never calls back within 10s (network issue,
+    // misconfigured env vars, etc.), force authLoading false so the app renders
+    // rather than showing a permanent blank/loading screen.
+    const authTimeout = setTimeout(() => {
+        setAuthLoading(prev => {
+            if (prev) {
+                console.warn('[Auth] Firebase auth listener timed out after 10s — forcing authLoading=false');
+            }
+            return false;
+        });
+    }, 10000);
+
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+        clearTimeout(authTimeout);
         setAuthUser(firebaseUser);
         if (!firebaseUser) {
             // Reset to defaults on logout
@@ -128,7 +141,10 @@ export const ManifestProvider = ({ children }: PropsWithChildren<{}>) => {
         }
         setAuthLoading(false);
     });
-    return () => unsubscribe();
+    return () => {
+        clearTimeout(authTimeout);
+        unsubscribe();
+    };
   }, [isGuestMode]);
 
   // 2. Data Sync Listener (Firestore)
@@ -148,9 +164,7 @@ export const ManifestProvider = ({ children }: PropsWithChildren<{}>) => {
                 selfieUrl: authUser.photoURL || null,
                 // We keep isOnboarded false so they can confirm their details/gender in the Wizard
             };
-            setDoc(userRef, initialProfile, { merge: true }).catch((e) =>
-              console.error('[ManifestContext] Failed to create initial profile:', e)
-            );
+            setDoc(userRef, initialProfile, { merge: true });
         }
     });
 
@@ -320,7 +334,7 @@ export const ManifestProvider = ({ children }: PropsWithChildren<{}>) => {
                     console.error("Profile image upload failed:", uploadError);
                     // CRITICAL: Prevent saving local URI/Base64 to Firestore
                     delete finalUpdates.selfieUrl;
-                    showErrorToast("Image upload failed", "Your other info was saved, but the image couldn't be stored.");
+                    alert("Profile image upload failed. We saved your other info, but the image couldn't be stored.");
                 }
             } else if (selfieUri && (selfieUri.startsWith('data:image') || selfieUri.startsWith('file://'))) {
                 // Secondary guard for edge cases
@@ -357,7 +371,7 @@ export const ManifestProvider = ({ children }: PropsWithChildren<{}>) => {
     // 1. Check Goal Limits
     const isPro = user.subscription?.plan === 'PRO';
     if (!isPro && goals.length >= 3) {
-        showInfoToast("Goal limit reached", "Upgrade to Manifestor Pro for unlimited goals.");
+        alert("You have reached the maximum of 3 goals on the Free plan. Upgrade to Manifestor Pro for unlimited goals.");
         return;
     }
 
@@ -365,52 +379,55 @@ export const ManifestProvider = ({ children }: PropsWithChildren<{}>) => {
     // For Firestore, we let SDK generate ID or use a placeholder
     const timestamp = Date.now();
     
-    try {
-      if (authUser && db) {
-          // 1. Add Goal
-          const goalsRef = collection(db, `users/${authUser.uid}/goals`);
-          const goalDoc = await addDoc(goalsRef, {
-              ...goalData,
-              createdAt: timestamp,
-              isLoadingImage: true
-          });
+    // Create optimistic rituals for immediate local state update
+    const newRituals: DailyRitual[] = ritualTitles.map((title, i) => ({
+        id: `ritual-${timestamp}-${i}`, // optimistic ID
+        goalId: '', // will be set below
+        title,
+        isCompleted: false,
+        lastCompletedDate: null,
+        createdAt: timestamp
+    }));
+    
+    if (authUser && db) {
+        // 1. Add Goal
+        const goalsRef = collection(db, `users/${authUser.uid}/goals`);
+        const goalDoc = await addDoc(goalsRef, {
+            ...goalData,
+            createdAt: timestamp,
+            isLoadingImage: true
+        });
 
-          // 2. Add Rituals
-          const ritualsRef = collection(db, `users/${authUser.uid}/rituals`);
-          for (const title of ritualTitles) {
-               await addDoc(ritualsRef, {
-                  goalId: goalDoc.id,
-                  title,
-                  isCompleted: false,
-                  lastCompletedDate: null,
-                  createdAt: timestamp
-               });
-          }
-          
-          // Trigger auto-generation on creation (Background Task)
-          triggerInitialGoalImage(goalDoc.id, goalData.title, goalData.categories);
+        // 2. Add Rituals to Firestore
+        const ritualsRef = collection(db, `users/${authUser.uid}/rituals`);
+        for (const ritual of newRituals) {
+             await addDoc(ritualsRef, {
+                goalId: goalDoc.id,
+                title: ritual.title,
+                isCompleted: false,
+                lastCompletedDate: null,
+                createdAt: timestamp
+             });
+        }
 
-      } else {
-          // Local Mode
-          const newGoalId = timestamp.toString();
-          const newGoal: VisionGoal = { ...goalData, id: newGoalId, createdAt: timestamp, isLoadingImage: true };
-          const newRituals: DailyRitual[] = ritualTitles.map((title, i) => ({
-              id: `ritual-${timestamp}-${i}`,
-              goalId: newGoalId,
-              title,
-              isCompleted: false,
-              lastCompletedDate: null,
-              createdAt: timestamp
-          }));
-          setGoals(prev => [...prev, newGoal].sort((a, b) => new Date(a.targetDate).getTime() - new Date(b.targetDate).getTime()));
-          setRituals(prev => [...prev, ...newRituals]);
-          
-          // Trigger auto-generation on creation (Background Task)
-          triggerInitialGoalImage(newGoalId, goalData.title, goalData.categories);
-      }
-    } catch (e) {
-      const msg = handleApiError(e, 'addGoalAndRitual');
-      showErrorToast('Failed to save goal', msg);
+        // NOTE: We do NOT manually call setGoals or setRituals here anymore.
+        // Firestore's onSnapshot listener (initialized in useEffect) handles 
+        // the additions immediately via its built-in latency compensation.
+        // Manually adding them here causes duplicate key errors in the UI.
+        
+        // Trigger auto-generation on creation (Background Task)
+        triggerInitialGoalImage(goalDoc.id, goalData.title, goalData.categories);
+    } else {
+        // Local Mode
+        const newGoalId = timestamp.toString();
+        const optGoal: VisionGoal = { ...goalData, id: newGoalId, createdAt: timestamp, isLoadingImage: true };
+        const optRituals = newRituals.map(r => ({ ...r, goalId: newGoalId }));
+
+        setGoals(prev => [...prev, optGoal].sort((a, b) => new Date(a.targetDate).getTime() - new Date(b.targetDate).getTime()));
+        setRituals(prev => [...optRituals, ...prev]);
+        
+        // Trigger auto-generation on creation (Background Task)
+        triggerInitialGoalImage(newGoalId, goalData.title, goalData.categories);
     }
   };
 
@@ -418,15 +435,16 @@ export const ManifestProvider = ({ children }: PropsWithChildren<{}>) => {
   const triggerInitialGoalImage = async (goalId: string, title: string, categories: string[]) => {
       try {
           // 1. Generate generic-faced image matching user demographics
-          const img = await generateVisionBoardImage(title, categories, user);
+          const img = await generateVisionBoardImage(title, categories);
+          
           if (!img) {
-              setGoals(prev => prev.map(g => g.id === goalId ? { ...g, isLoadingImage: false, imageError: 'Generation failed' } : g));
-              if (authUser && db) await updateDoc(doc(db, `users/${authUser.uid}/goals`, goalId), { isLoadingImage: false, imageError: 'Generation failed' });
+              setGoals(prev => prev.map(g => g.id === goalId ? { ...g, isLoadingImage: false, imageError: 'Vision clouded' } : g));
+              if (authUser && db) await updateDoc(doc(db, `users/${authUser.uid}/goals`, goalId), { isLoadingImage: false, imageError: 'Vision clouded' });
               return;
           }
 
           // 2. Update local state immediately with Base64
-          setGoals(prev => prev.map(g => g.id === goalId ? { ...g, imageUrl: img, isLoadingImage: false, imageError: undefined } : g));
+          setGoals(prev => prev.map(g => g.id === goalId ? { ...g, imageUrl: img, isLoadingImage: false, imageError: null } : g));
 
           if (authUser && db) {
               try {
@@ -435,7 +453,7 @@ export const ManifestProvider = ({ children }: PropsWithChildren<{}>) => {
                   const downloadUrl = await uploadImageToStorage(img, storagePath);
                   
                    // 4. Final update with persistent URL
-                   setGoals(prev => prev.map(g => g.id === goalId ? { ...g, imageUrl: downloadUrl } : g));
+                   setGoals(prev => prev.map(g => g.id === goalId ? { ...g, imageUrl: downloadUrl, isLoadingImage: false, imageError: null } : g));
                    await updateDoc(doc(db, `users/${authUser.uid}/goals`, goalId), { 
                        imageUrl: downloadUrl, 
                        isLoadingImage: false,
@@ -443,117 +461,87 @@ export const ManifestProvider = ({ children }: PropsWithChildren<{}>) => {
                    });
                } catch (storageError) {
                    console.log("Storage/upload failed:", storageError);
-                   // CRITICAL FIX: DO NOT save base64 to Firestore. 
-                   // Keep it in local state only.
+                   setGoals(prev => prev.map(g => g.id === goalId ? { ...g, isLoadingImage: false, imageError: 'Cloud sync failed' } : g));
                    await updateDoc(doc(db, `users/${authUser.uid}/goals`, goalId), { 
                        isLoadingImage: false,
-                       imageError: 'Cloud storage failed. Vision saved locally.' 
+                       imageError: 'Cloud sync failed' 
                    });
                }
           }
       } catch (e: any) {
-          console.log("Auto-image generation or storage failed:", e);
+          console.error("Initial generation failed:", e);
           const errorMessage = e?.message || (typeof e === 'string' ? e : 'Unknown error');
-          
           setGoals(prev => prev.map(g => g.id === goalId ? { 
               ...g, 
               isLoadingImage: false, 
-              imageError: errorMessage.includes('storage') ? 'Storage failure' : 'Safety filters or error' 
+              imageError: errorMessage.includes('storage') ? 'Storage failure' : 'Ethereal error' 
           } : g));
-          
           if (authUser && db) await updateDoc(doc(db, `users/${authUser.uid}/goals`, goalId), { 
               isLoadingImage: false, 
-              imageError: errorMessage.includes('storage') ? 'Storage failure' : 'Safety filters or error' 
+              imageError: errorMessage.includes('storage') ? 'Storage failure' : 'Ethereal error' 
           });
+      } finally {
+          // Absolute safety to prevent stuck "Forming..." state
+          setGoals(prev => prev.map(g => g.id === goalId ? { ...g, isLoadingImage: false } : g));
       }
   };
 
   const updateGoal = async (id: string, updates: Partial<VisionGoal>) => {
-    try {
-      if (authUser && db) {
-          await updateDoc(doc(db, `users/${authUser.uid}/goals`, id), updates);
-      } else {
-          setGoals(prev => prev.map(g => g.id === id ? { ...g, ...updates } : g));
-      }
-    } catch (e) {
-      const msg = handleApiError(e, 'updateGoal');
-      showErrorToast('Failed to update goal', msg);
+    if (authUser && db) {
+        await updateDoc(doc(db, `users/${authUser.uid}/goals`, id), updates);
+    } else {
+        setGoals(prev => prev.map(g => g.id === id ? { ...g, ...updates } : g));
     }
   };
 
   const deleteGoal = async (id: string) => {
-    try {
-      if (authUser && db) {
-          await deleteDoc(doc(db, `users/${authUser.uid}/goals`, id));
-          // Also delete associated rituals
-          const associatedRituals = rituals.filter(r => r.goalId === id);
-          for (const r of associatedRituals) {
-              await deleteDoc(doc(db, `users/${authUser.uid}/rituals`, r.id));
-          }
-      } else {
-          setGoals(prev => prev.filter(g => g.id !== id));
-          setRituals(prev => prev.filter(r => r.goalId !== id));
-      }
-    } catch (e) {
-      const msg = handleApiError(e, 'deleteGoal');
-      showErrorToast('Failed to delete goal', msg);
+    if (authUser && db) {
+        await deleteDoc(doc(db, `users/${authUser.uid}/goals`, id));
+        // Also delete associated rituals
+        const associatedRituals = rituals.filter(r => r.goalId === id);
+        for (const r of associatedRituals) {
+            await deleteDoc(doc(db, `users/${authUser.uid}/rituals`, r.id));
+        }
+    } else {
+        setGoals(prev => prev.filter(g => g.id !== id));
+        setRituals(prev => prev.filter(r => r.goalId !== id));
     }
   };
 
    const addRitual = async (title: string, goalId?: string) => {
-     try {
-       const targetGoalId = goalId || (goals.length > 0 ? goals[0].id : 'general');
-       if (authUser && db) {
-           await addDoc(collection(db, `users/${authUser.uid}/rituals`), {
-               goalId: targetGoalId, title, isCompleted: false, lastCompletedDate: null, createdAt: Date.now()
-           });
-       } else {
-           setRituals(prev => [{ id: Date.now().toString(), goalId: targetGoalId, title, isCompleted: false, lastCompletedDate: null, createdAt: Date.now() }, ...prev]);
-       }
-     } catch (e) {
-       const msg = handleApiError(e, 'addRitual');
-       showErrorToast('Failed to add target', msg);
-     }
+      const targetGoalId = goalId || (goals.length > 0 ? goals[0].id : 'general');
+      if (authUser && db) {
+          await addDoc(collection(db, `users/${authUser.uid}/rituals`), {
+              goalId: targetGoalId, title, isCompleted: false, lastCompletedDate: null, createdAt: Date.now()
+          });
+      } else {
+          setRituals(prev => [{ id: Date.now().toString(), goalId: targetGoalId, title, isCompleted: false, lastCompletedDate: null, createdAt: Date.now() }, ...prev]);
+      }
    };
 
   const deleteRitual = async (id: string) => {
-    try {
-      if (authUser && db) {
-          await deleteDoc(doc(db, `users/${authUser.uid}/rituals`, id));
-      } else {
-          setRituals(prev => prev.filter(r => r.id !== id));
-      }
-    } catch (e) {
-      const msg = handleApiError(e, 'deleteRitual');
-      showErrorToast('Failed to delete target', msg);
+    if (authUser && db) {
+        await deleteDoc(doc(db, `users/${authUser.uid}/rituals`, id));
+    } else {
+        setRituals(prev => prev.filter(r => r.id !== id));
     }
   };
 
   const updateRitualTitle = async (id: string, title: string) => {
-    try {
-      if (authUser && db) {
-          await updateDoc(doc(db, `users/${authUser.uid}/rituals`, id), { title });
-      } else {
-          setRituals(prev => prev.map(r => r.id === id ? { ...r, title } : r));
-      }
-    } catch (e) {
-      const msg = handleApiError(e, 'updateRitualTitle');
-      showErrorToast('Failed to update target', msg);
+    if (authUser && db) {
+        await updateDoc(doc(db, `users/${authUser.uid}/rituals`, id), { title });
+    } else {
+        setRituals(prev => prev.map(r => r.id === id ? { ...r, title } : r));
     }
   };
 
   const addGratitude = async (text: string) => {
-    try {
-      if (authUser && db) {
-          await addDoc(collection(db, `users/${authUser.uid}/gratitude`), {
-              text, createdAt: Date.now()
-          });
-      } else {
-          setGratitudeEntries(prev => [{ id: Date.now().toString(), text, createdAt: Date.now() }, ...prev]);
-      }
-    } catch (e) {
-      const msg = handleApiError(e, 'addGratitude');
-      showErrorToast('Failed to save gratitude', msg);
+    if (authUser && db) {
+        await addDoc(collection(db, `users/${authUser.uid}/gratitude`), {
+            text, createdAt: Date.now()
+        });
+    } else {
+        setGratitudeEntries(prev => [{ id: Date.now().toString(), text, createdAt: Date.now() }, ...prev]);
     }
   };
 
@@ -567,15 +555,10 @@ export const ManifestProvider = ({ children }: PropsWithChildren<{}>) => {
         lastCompletedDate: !ritual.isCompleted ? new Date().toISOString() : ritual.lastCompletedDate
     };
 
-    try {
-      if (authUser && db) {
-          await updateDoc(doc(db, `users/${authUser.uid}/rituals`, id), updates);
-      } else {
-          setRituals(prev => prev.map(r => r.id === id ? { ...r, ...updates } : r));
-      }
-    } catch (e) {
-      const msg = handleApiError(e, 'toggleRitual');
-      showErrorToast('Failed to update target', msg);
+    if (authUser && db) {
+        await updateDoc(doc(db, `users/${authUser.uid}/rituals`, id), updates);
+    } else {
+        setRituals(prev => prev.map(r => r.id === id ? { ...r, ...updates } : r));
     }
   };
 
@@ -584,77 +567,85 @@ export const ManifestProvider = ({ children }: PropsWithChildren<{}>) => {
     goalUpdates: Partial<VisionGoal>, 
     ritualsToUpdate: {id?: string, title: string, deleted?: boolean}[]
   ) => {
-    try {
-      // 1. Update Goal
-      await updateGoal(goalId, goalUpdates);
+    // 1. Update Goal
+    await updateGoal(goalId, goalUpdates);
 
-      // 2. Process Rituals
-      for (const r of ritualsToUpdate) {
-          if (r.deleted && r.id) {
-              await deleteRitual(r.id);
-          } else if (r.id) {
-              // Update existing
-              await updateRitualTitle(r.id, r.title);
-          } else if (r.title.trim()) {
-              // Add new
-              await addRitual(r.title, goalId);
-          }
-      }
-    } catch (e) {
-      const msg = handleApiError(e, 'updateGoalWithRituals');
-      showErrorToast('Failed to update vision', msg);
-      throw e;
+    // 2. Process Rituals
+    for (const r of ritualsToUpdate) {
+        if (r.deleted && r.id) {
+            await deleteRitual(r.id);
+        } else if (r.id) {
+            // Update existing
+            await updateRitualTitle(r.id, r.title);
+        } else if (r.title.trim()) {
+            // Add new
+            await addRitual(r.title, goalId);
+        }
     }
   };
 
     const uploadImageToStorage = async (imageUri: string, storagePath: string): Promise<string> => {
-        const storageRef = ref(storage, storagePath);
+        // 1. Ensure user is authenticated
+        const firebaseUser = auth.currentUser;
+        if (!firebaseUser) throw new Error('User not authenticated');
 
-        try {
-            let base64DataUri: string;
+        console.log("Starting image upload via Firebase SDK...");
 
-            if (imageUri.startsWith('data:image')) {
-                // Already a base64 data URI — use directly
-                base64DataUri = imageUri;
-            } else if (imageUri.startsWith('file://') || imageUri.startsWith('/')) {
-                // file:// URI — read as base64 using expo-file-system/legacy
-                // This is only a fallback; all image pickers should request base64: true
-                console.warn('uploadImageToStorage: falling back to FileSystem for file URI');
-                const mimeType = imageUri.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg';
-                const base64 = await FileSystem.readAsStringAsync(imageUri, {
-                    encoding: 'base64' as any,
-                });
-                base64DataUri = `data:${mimeType};base64,${base64}`;
-            } else {
-                // Unsupported URI format (blob:, http:, etc.) — cannot upload directly
-                throw new Error(`Unsupported image URI format. Expected base64 data URI or file path, got: ${imageUri.substring(0, 30)}...`);
-            }
+        let blob: Blob;
 
-            await uploadString(storageRef, base64DataUri, 'data_url');
-        } catch (e) {
-            console.error('Storage upload error:', e);
-            throw e;
+        // 2. Convert the image source to a Blob for the Firebase SDK
+        if (imageUri.startsWith('data:')) {
+            // Base64 data URI (from Gemini) — convert to blob via fetch
+            console.log("Converting base64 data URI to blob...");
+            const response = await fetch(imageUri);
+            blob = await response.blob();
+        } else if (imageUri.startsWith('file://')) {
+            // Local file URI (from ImagePicker) — read as base64 then convert
+            console.log("Reading local file and converting to blob...");
+            const base64 = await FileSystem.readAsStringAsync(imageUri, {
+                encoding: FileSystem.EncodingType.Base64,
+            });
+            const mimeType = imageUri.endsWith('.png') ? 'image/png' : 'image/jpeg';
+            const response = await fetch(`data:${mimeType};base64,${base64}`);
+            blob = await response.blob();
+        } else {
+            throw new Error('Unsupported image URI format');
         }
 
-        return await getDownloadURL(storageRef);
+        // 3. Upload using Firebase SDK (handles bucket resolution & auth automatically)
+        const storageRef = ref(storage, storagePath);
+        console.log(`Uploading to storage path: ${storagePath}`);
+        console.log(`Storage bucket: ${storage.app.options.storageBucket}`);
+        try {
+            await uploadBytes(storageRef, blob);
+            console.log("Firebase SDK upload successful!");
+        } catch (uploadErr: any) {
+            console.error("Firebase SDK uploadBytes failed:", uploadErr?.code, uploadErr?.message, JSON.stringify(uploadErr));
+            throw uploadErr;
+        }
+
+        // 4. Get the persistent download URL
+        const downloadUrl = await getDownloadURL(storageRef);
+        console.log("Download URL obtained:", downloadUrl);
+        return downloadUrl;
     };
 
     const regenerateGoalImage = async (goalId: string) => {
       // 1. Check & Deduct Credits (1)
       const success = await deductCredits(1);
       if (!success) {
-          showInfoToast("Insufficient credits", "Top up to generate more imagery.");
+          alert("You have run out of your Credits. Top up to use more Features.");
           return;
       }
       
       // Set Loading UI
-      setGoals(prev => prev.map(g => g.id === goalId ? { ...g, isRegeneratingImage: true } : g));
+      setGoals(prev => prev.map(g => g.id === goalId ? { ...g, isRegeneratingImage: true, imageError: null } : g));
       
       const goal = goals.find(g => g.id === goalId);
       if (!goal) return;
 
       try {
-          const img = await generateVisionBoardImage(goal.title, goal.categories, user);
+          const img = await generateVisionBoardImage(goal.title, goal.categories);
           if (img) {
               setGoals(prev => prev.map(g => g.id === goalId ? { ...g, imageUrl: img } : g));
               if (authUser && db) {
@@ -678,7 +669,7 @@ export const ManifestProvider = ({ children }: PropsWithChildren<{}>) => {
       const success = await deductCredits(3);
       if (!success) throw new Error("INSUFFICIENT_ENERGY");
 
-      setGoals(prev => prev.map(g => g.id === goalId ? { ...g, isRegeneratingImage: true } : g));
+      setGoals(prev => prev.map(g => g.id === goalId ? { ...g, isRegeneratingImage: true, imageError: null } : g));
       const goal = goals.find(g => g.id === goalId);
       if (!goal) return;
 
@@ -717,16 +708,12 @@ export const ManifestProvider = ({ children }: PropsWithChildren<{}>) => {
   };
 
   const addToLifestyleHistory = async (shift: Omit<LifestyleShift, 'id' | 'createdAt'>) => {
-      try {
-        if (authUser && db) {
-            await addDoc(collection(db, `users/${authUser.uid}/lifestyle`), {
-                ...shift, createdAt: Date.now()
-            });
-        } else {
-            setLifestyleHistory(prev => [{ ...shift, id: Date.now().toString(), createdAt: Date.now() }, ...prev]);
-        }
-      } catch (e) {
-        console.error('[ManifestContext] Failed to save lifestyle history:', e);
+      if (authUser && db) {
+          await addDoc(collection(db, `users/${authUser.uid}/lifestyle`), {
+              ...shift, createdAt: Date.now()
+          });
+      } else {
+          setLifestyleHistory(prev => [{ ...shift, id: Date.now().toString(), createdAt: Date.now() }, ...prev]);
       }
   };
 
@@ -744,9 +731,6 @@ export const ManifestProvider = ({ children }: PropsWithChildren<{}>) => {
               lastGenerated: new Date().toDateString(),
               isAcknowledged: false
           });
-      } catch (e) {
-          const msg = handleApiError(e, 'refreshAffirmation');
-          showErrorToast('Failed to refresh affirmation', msg);
       } finally {
           setLoadingAffirmation(false);
       }
@@ -755,13 +739,9 @@ export const ManifestProvider = ({ children }: PropsWithChildren<{}>) => {
   const acknowledgeAffirmation = async () => {
       setAffirmation(prev => ({ ...prev, isAcknowledged: true }));
       const now = new Date();
-      try {
-        await updateUser({ lastAffirmationAck: now.toISOString() });
-        // Trigger new one immediately
-        await refreshAffirmation();
-      } catch (e) {
-        console.error('[ManifestContext] acknowledgeAffirmation error:', e);
-      }
+      updateUser({ lastAffirmationAck: now.toISOString() });
+      // Trigger new one immediately
+      await refreshAffirmation();
   };
 
   // --- REVENUECAT ACTIONS ---
@@ -774,16 +754,15 @@ export const ManifestProvider = ({ children }: PropsWithChildren<{}>) => {
               const { customerInfo } = await Purchases.purchasePackage(pack);
               handleCustomerInfoUpdate(customerInfo);
           } else {
-              showInfoToast("No offerings available");
+              alert("No offerings available.");
           }
       } catch (e: any) {
           if (e.code === 'PURCHASES_ARE_NOT_CONFIGURED') {
-              showInfoToast("Payments unavailable", "Use a Development Build to test purchases.");
+              alert("Payments disabled in Expo Go. Use a Development Build to test.");
               return;
           }
           if (!e.userCancelled) {
-              showErrorToast("Purchase failed", "Please try again later.");
-              console.error('[ManifestContext] purchasePro error:', e);
+              alert("Purchase failed: " + e.message);
           }
       }
   };
@@ -795,68 +774,55 @@ export const ManifestProvider = ({ children }: PropsWithChildren<{}>) => {
            const creditPackage = offerings.all['credits']?.availablePackages.find(p => p.identifier.includes(amount));
            
            if (!creditPackage) {
-                if (__DEV__) {
-                  // Mock fallback for development only
-                  updateUser({
-                      credits: {
-                          balance: (user.credits?.balance ?? 0) + parseInt(amount),
-                          lifetimeUsed: user.credits?.lifetimeUsed ?? 0,
-                          lifetimePurchased: (user.credits?.lifetimePurchased ?? 0) + parseInt(amount),
-                          lastRefill: new Date().toISOString()
-                      }
-                  });
-                  showSuccessToast(`(Dev) Added ${amount} credits`);
-                } else {
-                  showInfoToast("Credit packs unavailable", "Please try again later.");
-                }
+                // FALLBACK MOCK for Expo Go / No Config
+                updateUser({
+                    credits: {
+                        ...user.credits!,
+                        balance: (user.credits?.balance || 0) + parseInt(amount),
+                        lastRefill: new Date().toISOString()
+                    }
+                });
+                alert(`(Mock) Added ${amount} credits!`);
                 return;
            }
 
            await Purchases.purchasePackage(creditPackage);
            updateUser({
                credits: {
-                   balance: (user.credits?.balance ?? 0) + parseInt(amount),
-                   lifetimeUsed: user.credits?.lifetimeUsed ?? 0,
-                   lifetimePurchased: (user.credits?.lifetimePurchased ?? 0) + parseInt(amount),
+                   ...user.credits!,
+                   balance: (user.credits?.balance || 0) + parseInt(amount),
                    lastRefill: new Date().toISOString()
                }
            });
            
       } catch (e: any) {
           if (e.code === 'PURCHASES_ARE_NOT_CONFIGURED') {
-               if (__DEV__) {
-                 // Fallback for development
-                 updateUser({
-                     credits: {
-                         balance: (user.credits?.balance ?? 0) + parseInt(amount),
-                         lifetimeUsed: user.credits?.lifetimeUsed ?? 0,
-                         lifetimePurchased: (user.credits?.lifetimePurchased ?? 0) + parseInt(amount),
-                         lastRefill: new Date().toISOString()
-                     }
-                 });
-                 showSuccessToast(`(Dev) Added ${amount} credits`);
-               } else {
-                 showInfoToast("Payments unavailable");
-               }
+               // Fallback for Expo Go
+                updateUser({
+                    credits: {
+                        ...user.credits!,
+                        balance: (user.credits?.balance || 0) + parseInt(amount),
+                        lastRefill: new Date().toISOString()
+                    }
+                });
+                alert(`(Mock/Expo Go) Added ${amount} credits!`);
               return;
           }
           if (!e.userCancelled) {
-               showErrorToast("Credit purchase failed", "Please try again later.");
-               console.error('[ManifestContext] purchaseCredits error:', e);
+               alert("Credit purchase failed.");
           }
       }
   };
 
    const deductCredits = async (amount: number): Promise<boolean> => {
-       const currentBalance = user.credits?.balance ?? 0;
+       const currentBalance = user.credits?.balance || 0;
        if (currentBalance < amount) return false;
 
        updateUser({
            credits: {
+               ...user.credits!,
                balance: currentBalance - amount,
-               lifetimeUsed: (user.credits?.lifetimeUsed ?? 0) + amount,
-               lifetimePurchased: user.credits?.lifetimePurchased ?? 0,
-               lastRefill: user.credits?.lastRefill ?? null
+               lifetimeUsed: (user.credits?.lifetimeUsed || 0) + amount
            }
        });
        return true;
@@ -866,23 +832,18 @@ export const ManifestProvider = ({ children }: PropsWithChildren<{}>) => {
       try {
           const info = await Purchases.restorePurchases();
           handleCustomerInfoUpdate(info);
-          showSuccessToast("Purchases restored successfully");
+          alert("Purchases restored successfully.");
       } catch (e) {
-          showErrorToast("Restore failed", "Please try again later.");
-          console.error('[ManifestContext] restorePurchases error:', e);
+          alert("Restore failed.");
       }
   };
 
   const logout = async () => {
-      try {
-        if (authUser) {
-            await auth.signOut();
-        }
-      } catch (e) {
-        console.error('[ManifestContext] Sign out error:', e);
+      if (authUser) {
+          await auth.signOut();
       }
       
-      // Reset all states regardless
+      // Reset all states
       setIsGuestMode(false);
       setUser(DEFAULT_USER_PROFILE);
       setGoals([]);

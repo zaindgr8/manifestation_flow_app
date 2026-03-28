@@ -25,8 +25,6 @@ import { BlurView } from 'expo-blur';
 import * as Haptics from 'expo-haptics';
 import * as Google from 'expo-auth-session/providers/google';
 import * as WebBrowser from 'expo-web-browser';
-import { showErrorToast } from '../utils/toast';
-import { handleApiError } from '../utils/apiError';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -43,66 +41,35 @@ export const AuthScreen: React.FC = () => {
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
     const [error, setError] = useState<string | null>(null);
-    const [emailError, setEmailError] = useState<string | null>(null);
-    const [passwordError, setPasswordError] = useState<string | null>(null);
     const [loading, setLoading] = useState(false);
     const { enableGuestMode } = useManifest();
 
     const [request, response, promptAsync] = Google.useAuthRequest({
-        webClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
-        iosClientId: process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID,
-        androidClientId: process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID,
+        webClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID || '50846238672-1skmjgl5lp2r9u10i9vnqumvdpcd6mc2.apps.googleusercontent.com',
+        iosClientId: process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID || '50846238672-1skmjgl5lp2r9u10i9vnqumvdpcd6mc2.apps.googleusercontent.com',
+        androidClientId: process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID || '50846238672-1skmjgl5lp2r9u10i9vnqumvdpcd6mc2.apps.googleusercontent.com',
     });
 
     useEffect(() => {
-        let cancelled = false;
         if (response?.type === 'success') {
             const { id_token } = response.params;
             const credential = GoogleAuthProvider.credential(id_token);
             setLoading(true);
             signInWithCredential(auth, credential)
                 .then(() => {
-                    if (!cancelled) Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+                    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
                 })
                 .catch((err) => {
                     console.error("Google Auth Error", err);
-                    if (!cancelled) {
-                      setError("Google Sign-In failed.");
-                      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
-                    }
+                    setError("Google Sign-In failed.");
+                    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
                 })
-                .finally(() => { if (!cancelled) setLoading(false); });
+                .finally(() => setLoading(false));
         }
-        return () => { cancelled = true; };
     }, [response]);
 
-    const validateForm = (): boolean => {
-        let valid = true;
-        setEmailError(null);
-        setPasswordError(null);
-
-        if (!email.trim()) {
-          setEmailError('Email is required.');
-          valid = false;
-        } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-          setEmailError('Please enter a valid email address.');
-          valid = false;
-        }
-
-        if (!password) {
-          setPasswordError('Password is required.');
-          valid = false;
-        } else if (!isLogin && password.length < 6) {
-          setPasswordError('Password must be at least 6 characters.');
-          valid = false;
-        }
-
-        return valid;
-    };
-
     const handleEmailAuth = async () => {
-        if (loading) return;
-        if (!validateForm()) return;
+        if (!email || !password) return;
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
 
         if (!auth) {
@@ -187,23 +154,17 @@ export const AuthScreen: React.FC = () => {
                                 label="Email Address"
                                 placeholder="Enter Your Email"
                                 value={email}
-                                onChangeText={(t) => { setEmail(t); setEmailError(null); }}
+                                onChangeText={setEmail}
                                 keyboardType="email-address"
                                 autoCapitalize="none"
                             />
-                            {emailError && (
-                                <Text style={styles.inlineError}>{emailError}</Text>
-                            )}
                             <Input
                                 label="PASSWORD"
                                 placeholder="••••••••"
                                 value={password}
-                                onChangeText={(t) => { setPassword(t); setPasswordError(null); }}
+                                onChangeText={setPassword}
                                 secureTextEntry
                             />
-                            {passwordError && (
-                                <Text style={styles.inlineError}>{passwordError}</Text>
-                            )}
 
                             {error && (
                                 <View style={styles.errorContainer}>
@@ -431,13 +392,6 @@ const styles = StyleSheet.create({
         letterSpacing: 1,
         marginTop: 32,
         lineHeight: 18,
-    },
-    inlineError: {
-        color: '#fca5a5',
-        fontSize: 11,
-        marginTop: -14,
-        marginBottom: 8,
-        marginLeft: 4,
     },
 });
 
