@@ -22,29 +22,6 @@ import Purchases, { LOG_LEVEL } from 'react-native-purchases';
 
 const AppContent = () => {
     useEffect(() => {
-        // RevenueCat Initialization
-        Purchases.setLogLevel(LOG_LEVEL.VERBOSE);
-
-        const setupRevenueCat = async () => {
-            if (Platform.OS === 'ios') {
-                Purchases.configure({ apiKey: 'appl_AqymkkDFRJAVDZUCdiLIzLffUuZ' });
-                
-                // Debug: Log the offerings to the console (like in the video)
-                try {
-                    const offerings = await Purchases.getOfferings();
-                    console.log("=== REVENUECAT OFFERINGS ===");
-                    console.log(JSON.stringify(offerings, null, 2));
-                    console.log("============================");
-                } catch (e) {
-                    console.log("Could not fetch offerings:", e);
-                }
-            } else if (Platform.OS === 'android') {
-                // Purchases.configure({ apiKey: '<revenuecat_project_google_api_key>' });
-            }
-        };
-
-        setupRevenueCat();
-
         // Request Push Notification Permissions
         requestNotificationPermissions();
     }, []);

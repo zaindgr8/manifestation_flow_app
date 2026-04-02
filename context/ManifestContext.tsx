@@ -7,7 +7,8 @@ import { auth, db, storage } from '../services/firebase';
 import { scheduleAffirmationReminders } from '../services/notificationService';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import * as FileSystem from 'expo-file-system/legacy';
-import Purchases, { CustomerInfo, PurchasesPackage } from 'react-native-purchases';
+import Purchases, { CustomerInfo, PurchasesPackage, LOG_LEVEL } from 'react-native-purchases';
+import { Platform } from 'react-native';
 import { 
   collection, 
   doc, 
@@ -251,6 +252,12 @@ export const ManifestProvider = ({ children }: PropsWithChildren<{}>) => {
   useEffect(() => {
     const setupPurchases = async () => {
         try {
+            if (Platform.OS === 'ios') {
+                Purchases.setLogLevel(LOG_LEVEL.VERBOSE);
+                Purchases.configure({ apiKey: 'appl_AqymkkDFRJAVDZUCdiLIzLffUuZ' });
+            } else if (Platform.OS === 'android') {
+                // Purchases.configure({ apiKey: '<revenuecat_project_google_api_key>' });
+            }
             const customerInfo = await Purchases.getCustomerInfo();
             handleCustomerInfoUpdate(customerInfo);
         } catch (e) {
